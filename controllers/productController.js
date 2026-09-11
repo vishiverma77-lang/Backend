@@ -4,6 +4,41 @@ import https from "https";
 import http from "http";
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const parsePdfFile = (f) => {
+  let b64 = "";
+  if (f.buffer) {
+    b64 = f.buffer.toString("base64");
+  } else if (f.path) {
+    const candidatePaths = [
+      f.path,
+      path.resolve(process.cwd(), f.path),
+      path.resolve(process.cwd(), "backend", f.path),
+      path.join(__dirname, "..", f.path),
+      path.join(__dirname, "..", "uploads", path.basename(f.path))
+    ];
+    for (const p of candidatePaths) {
+      if (p && fs.existsSync(p)) {
+        try {
+          const fileData = fs.readFileSync(p);
+          if (fileData && fileData.length > 0) {
+            b64 = fileData.toString("base64");
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+  }
+  return {
+    data: b64,
+    contentType: "application/pdf",
+    filename: f.originalname || "catalog.pdf"
+  };
+};
 
 export const createProduct = async (req, res) => {
   console.log("Create Product Triggered...");
@@ -60,19 +95,7 @@ export const createProduct = async (req, res) => {
     const colorVideoPaths = colorVideoFiles.map(f => f.path);
     const colorThumbnailPaths = colorThumbnailFiles.map(f => f.path);
     const colorCatalogPaths = colorCatalogFiles.map(f => f.path);
-    const colorCatalogObjects = colorCatalogFiles.map(f => {
-      let b64 = "";
-      if (f.buffer) {
-        b64 = f.buffer.toString("base64");
-      } else if (f.path && fs.existsSync(f.path)) {
-        try { b64 = fs.readFileSync(f.path).toString("base64"); } catch (e) {}
-      }
-      return {
-        data: b64,
-        contentType: "application/pdf",
-        filename: f.originalname || "catalog.pdf"
-      };
-    });
+    const colorCatalogObjects = colorCatalogFiles.map(parsePdfFile);
     const colorImages360Paths = colorImages360Files.map(f => f.path);
     const variationColorImagePaths = variationColorImageFiles.map(f => f.path);
 
@@ -647,26 +670,19 @@ export const updateProduct = async (req, res) => {
           productData.images = productData.existingImages;
       }
     }
-       // Handle colorOptionsEdit (new format from EditProduct.jsx)
+    // Handle colorOptionsEdit (new format from EditProduct.jsx)
     if (productData.colorOptionsEdit) {
       try {
         const colorOptionsEdit = JSON.parse(productData.colorOptionsEdit);
         const colorImagePaths = colorImageFiles.map(f => f.path);
-        const colorCatalogObjects = colorCatalogFiles.map(f => {
-          let b64 = "";
-          if (f.buffer) {
-            b64 = f.buffer.toString("base64");
-          } else if (f.path && fs.existsSync(f.path)) {
-            try { b64 = fs.readFileSync(f.path).toString("base64"); } catch (e) {}
-          }
-          return {
-            data: b64,
-            contentType: "application/pdf",
-            filename: f.originalname || "catalog.pdf"
-          };
-        });
+        const colorCatalogObjects = colorCatalogFiles.map(parsePdfFile);
+
+        const dbProduct = await Product.findById(id).lean();
+        const dbOptions = dbProduct?.colorOptions || [];
         
-        productData.colorOptions = colorOptionsEdit.map(opt => {
+        productData.colorOptions = colorOptionsEdit.map((opt, optIdx) => {
+          const dbOpt = dbOptions.find(o => (o._id && String(o._id) === String(opt._id)) || o.sku === opt.sku || o.color === opt.color) || dbOptions[optIdx];
+
           const newImages = (opt.newFileIndices || []).map(idx => colorImagePaths[idx]).filter(Boolean);
           let finalVideo = opt.existingVideo || "";
           if (opt.newVideoIndex !== undefined && colorVideoPaths[opt.newVideoIndex]) {
@@ -675,15 +691,31 @@ export const updateProduct = async (req, res) => {
             finalVideo = "";
           }
 
-          let finalCatObj = opt.catalogData || undefined;
-          let finalCatPath = opt.existingCatalog || opt.catalog || "";
+          let isDeletedCatalog = opt.deleteCatalog === true || (!opt.catalog && !opt.catalogName && !opt.catalogData && opt.catalogIndex === undefined && opt.newCatalogIndex === undefined);
 
-          if (opt.newCatalogIndex !== undefined && colorCatalogPaths[opt.newCatalogIndex]) {
-            finalCatPath = colorCatalogPaths[opt.newCatalogIndex];
-            finalCatObj = colorCatalogObjects[opt.newCatalogIndex];
-          } else if (!opt.existingCatalog && !opt.catalog) {
-            finalCatPath = "";
-            finalCatObj = undefined;
+          let finalCatObj = undefined;
+          let finalCatPath = "";
+
+          const catIdx = opt.catalogIndex !== undefined ? opt.catalogIndex : opt.newCatalogIndex;
+          if (catIdx !== undefined && catIdx !== null) {
+            if (colorCatalogObjects[catIdx]) {
+              finalCatObj = colorCatalogObjects[catIdx];
+            }
+            if (typeof colorCatalogPaths !== 'undefined' && colorCatalogPaths[catIdx]) {
+              finalCatPath = colorCatalogPaths[catIdx];
+            } else if (colorCatalogFiles[catIdx]) {
+              finalCatPath = colorCatalogFiles[catIdx].path || "";
+            }
+          } else if (!isDeletedCatalog) {
+            finalCatObj = opt.catalogData || dbOpt?.catalogData || dbProduct?.catalogData || undefined;
+            let rawCatPath = opt.existingCatalog || opt.catalog || "";
+            finalCatPath = (rawCatPath && rawCatPath !== "PDF Uploaded") ? rawCatPath : (dbOpt?.catalog || dbProduct?.catalog || "");
+
+            if (dbOpt?.catalogData?.data && finalCatObj && !finalCatObj.data) {
+              finalCatObj.data = dbOpt.catalogData.data;
+            } else if (dbProduct?.catalogData?.data && finalCatObj && !finalCatObj.data) {
+              finalCatObj.data = dbProduct.catalogData.data;
+            }
           }
 
           return {
@@ -717,10 +749,13 @@ export const updateProduct = async (req, res) => {
           };
         });
 
-        const firstCatOpt = productData.colorOptions.find(o => o.catalogData?.data || o.catalog);
+        const firstCatOpt = productData.colorOptions.find(o => o.catalogData?.data || (o.catalog && o.catalog !== "PDF Uploaded"));
         if (firstCatOpt) {
           productData.catalog = firstCatOpt.catalog;
           productData.catalogData = firstCatOpt.catalogData;
+        } else {
+          productData.catalog = "";
+          productData.catalogData = undefined;
         }
 
       } catch (e) {
@@ -882,7 +917,7 @@ export const downloadCatalogDb = async (req, res) => {
     }
 
     let catData = null;
-    let fallbackUrl = product.catalog || "";
+    let fallbackUrl = (product.catalog && product.catalog !== "PDF Uploaded") ? product.catalog : "";
 
     if (optIndex !== undefined && optIndex !== null && !isNaN(optIndex)) {
       const idx = parseInt(optIndex, 10);
@@ -890,7 +925,7 @@ export const downloadCatalogDb = async (req, res) => {
       if (option) {
         if (option.catalogData && option.catalogData.data) {
           catData = option.catalogData;
-        } else if (option.catalog) {
+        } else if (option.catalog && option.catalog !== "PDF Uploaded") {
           fallbackUrl = option.catalog;
         }
       }
@@ -900,17 +935,65 @@ export const downloadCatalogDb = async (req, res) => {
       catData = product.catalogData;
     }
 
-    if (catData && catData.data) {
+    if (!catData && (!fallbackUrl || fallbackUrl === "PDF Uploaded")) {
+      for (const opt of (product.colorOptions || [])) {
+        if (opt.catalogData && opt.catalogData.data) {
+          catData = opt.catalogData;
+          break;
+        }
+        if (opt.catalog && opt.catalog !== "PDF Uploaded") {
+          fallbackUrl = opt.catalog;
+          break;
+        }
+      }
+    }
+
+    if (catData && catData.data && catData.data.trim() !== "") {
       const fileBuffer = Buffer.from(catData.data, "base64");
       const cleanTitle = (product.name || "Product").replace(/[^a-zA-Z0-9]/g, "_");
       const filename = catData.filename || `${cleanTitle}_Catalog.pdf`;
 
       res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
       return res.send(fileBuffer);
     }
 
-    if (fallbackUrl) {
+    if (fallbackUrl && fallbackUrl !== "PDF Uploaded") {
+      const candidatePaths = [
+        fallbackUrl,
+        path.resolve(process.cwd(), fallbackUrl),
+        path.resolve(process.cwd(), "backend", fallbackUrl),
+        path.join(__dirname, "..", fallbackUrl),
+        path.join(__dirname, "..", "uploads", path.basename(fallbackUrl))
+      ];
+      for (const p of candidatePaths) {
+        if (p && fs.existsSync(p) && fs.statSync(p).isFile() && fs.statSync(p).size > 0) {
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", `inline; filename="${path.basename(p)}"`);
+          return res.sendFile(path.resolve(p));
+        }
+      }
+
+      // If specified fallbackUrl was 0-bytes or missing, check if any non-empty catalog PDF exists in uploads/
+      try {
+        const uploadsDir = path.resolve(process.cwd(), "uploads");
+        if (fs.existsSync(uploadsDir)) {
+          const files = fs.readdirSync(uploadsDir);
+          const pdfFiles = files.filter(f => f.toLowerCase().endsWith(".pdf") && f.startsWith("catalog-"));
+          for (const pdfFile of pdfFiles) {
+            const fullP = path.join(uploadsDir, pdfFile);
+            const stat = fs.statSync(fullP);
+            if (stat.isFile() && stat.size > 0) {
+              res.setHeader("Content-Type", "application/pdf");
+              res.setHeader("Content-Disposition", `inline; filename="${pdfFile}"`);
+              return res.sendFile(fullP);
+            }
+          }
+        }
+      } catch (e) {
+        console.error("Error searching fallback uploads dir:", e);
+      }
+
       if (!fallbackUrl.startsWith("http")) {
         const baseUrl = process.env.VITE_API_BASE_URL || 'http://localhost:5000';
         fallbackUrl = `${baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl}/${fallbackUrl.replace(/^\/+/, '')}`;
