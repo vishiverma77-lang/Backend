@@ -10,6 +10,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const parsePdfFile = (f) => {
+  if (!f) return null;
   let b64 = "";
   if (f.buffer) {
     b64 = f.buffer.toString("base64");
@@ -19,7 +20,9 @@ const parsePdfFile = (f) => {
       path.resolve(process.cwd(), f.path),
       path.resolve(process.cwd(), "backend", f.path),
       path.join(__dirname, "..", f.path),
-      path.join(__dirname, "..", "uploads", path.basename(f.path))
+      path.join(__dirname, "..", "uploads", path.basename(f.path)),
+      path.resolve(__dirname, "..", "..", "backend", f.path),
+      path.resolve(__dirname, "..", "..", "backend", "uploads", path.basename(f.path))
     ];
     for (const p of candidatePaths) {
       if (p && fs.existsSync(p)) {
@@ -106,7 +109,7 @@ export const createProduct = async (req, res) => {
             const parsedOptions = JSON.parse(productData.colorOptions);
             console.log("BACKEND parsedOptions received:", parsedOptions);
             productData.colorOptions = parsedOptions.map(opt => {
-                const catObj = (opt.catalogIndex !== undefined && colorCatalogObjects[opt.catalogIndex]) ? colorCatalogObjects[opt.catalogIndex] : null;
+                const catObj = (opt.catalogIndex !== undefined && colorCatalogObjects[opt.catalogIndex]) ? colorCatalogObjects[opt.catalogIndex] : (opt.catalogData || null);
                 const catPath = (opt.catalogIndex !== undefined && colorCatalogPaths[opt.catalogIndex]) ? colorCatalogPaths[opt.catalogIndex] : (opt.catalog || "");
 
                 return {
@@ -141,10 +144,10 @@ export const createProduct = async (req, res) => {
                 };
             });
 
-            const firstCatalogOpt = productData.colorOptions.find(o => o.catalogData?.data || o.catalog);
+            const firstCatalogOpt = productData.colorOptions.find(o => (o.catalogData && o.catalogData.data) || o.catalog);
             if (firstCatalogOpt) {
-                productData.catalog = firstCatalogOpt.catalog;
-                productData.catalogData = firstCatalogOpt.catalogData;
+                if (firstCatalogOpt.catalog) productData.catalog = firstCatalogOpt.catalog;
+                if (firstCatalogOpt.catalogData) productData.catalogData = firstCatalogOpt.catalogData;
             }
 
             console.log("Color options mapped:", productData.colorOptions.map(o => ({ color: o.color, shapes: o.shapes, imgCount: o.images.length, img360Count: o.images360.length })));
