@@ -50,3 +50,30 @@ export const deleteSlide = async (req, res) => {
     res.status(500).json({ message: "Failed to delete slide: " + error.message });
   }
 };
+
+// Update an existing slide
+export const updateSlide = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { title, subtitle, btnText, link, order } = req.body;
+
+    const slide = await Slide.findById(id);
+    if (!slide) {
+      return res.status(404).json({ message: "Slide not found" });
+    }
+
+    if (req.file) {
+      slide.image = req.file.path; // Cloudinary URL path for new image
+    }
+    if (title !== undefined) slide.title = title;
+    if (subtitle !== undefined) slide.subtitle = subtitle;
+    if (btnText !== undefined) slide.btnText = btnText;
+    if (link !== undefined) slide.link = link;
+    if (order !== undefined) slide.order = Number(order);
+
+    await slide.save();
+    res.status(200).json(slide);
+  } catch (error) {
+    res.status(500).json({ message: "Failed to update slide: " + error.message });
+  }
+};
