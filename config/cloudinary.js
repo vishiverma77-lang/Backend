@@ -22,20 +22,19 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-const diskStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const cleanExt = path.extname(file.originalname) || '.pdf';
-    cb(null, 'catalog-' + uniqueSuffix + cleanExt);
-  }
-});
-
 const cloudinaryStorage = new CloudinaryStorage({
   cloudinary: cloudinary,
   params: async (req, file) => {
+    const isPdf = file.mimetype === 'application/pdf' || file.originalname?.toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      return {
+        folder: 'ceragres_catalogs',
+        resource_type: 'raw',
+        public_id: `catalog-${uniqueSuffix}.pdf`,
+      };
+    }
+
     if (file.mimetype.startsWith('video/')) {
       return {
         folder: 'ceragres_products',
@@ -52,27 +51,6 @@ const cloudinaryStorage = new CloudinaryStorage({
   },
 });
 
-const combinedStorage = {
-  _handleFile: (req, file, cb) => {
-    if (file.mimetype === 'application/pdf' || file.originalname?.toLowerCase().endsWith('.pdf')) {
-      diskStorage._handleFile(req, file, (err, info) => {
-        if (err) return cb(err);
-        const relativePath = 'uploads/' + info.filename;
-        cb(null, { ...info, path: relativePath });
-      });
-    } else {
-      cloudinaryStorage._handleFile(req, file, cb);
-    }
-  },
-  _removeFile: (req, file, cb) => {
-    if (file.mimetype === 'application/pdf' || file.originalname?.toLowerCase().endsWith('.pdf')) {
-      diskStorage._removeFile(req, file, cb);
-    } else {
-      cloudinaryStorage._removeFile(req, file, cb);
-    }
-  }
-};
-
-const upload = multer({ storage: combinedStorage });
+const upload = multer({ storage: cloudinaryStorage });
 
 export { cloudinary, upload };

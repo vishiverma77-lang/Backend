@@ -9,40 +9,6 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const parsePdfFile = (f) => {
-  if (!f) return null;
-  let b64 = "";
-  if (f.buffer) {
-    b64 = f.buffer.toString("base64");
-  } else if (f.path) {
-    const candidatePaths = [
-      f.path,
-      path.resolve(process.cwd(), f.path),
-      path.resolve(process.cwd(), "backend", f.path),
-      path.join(__dirname, "..", f.path),
-      path.join(__dirname, "..", "uploads", path.basename(f.path)),
-      path.resolve(__dirname, "..", "..", "backend", f.path),
-      path.resolve(__dirname, "..", "..", "backend", "uploads", path.basename(f.path))
-    ];
-    for (const p of candidatePaths) {
-      if (p && fs.existsSync(p)) {
-        try {
-          const fileData = fs.readFileSync(p);
-          if (fileData && fileData.length > 0) {
-            b64 = fileData.toString("base64");
-            break;
-          }
-        } catch (e) {}
-      }
-    }
-  }
-  return {
-    data: b64,
-    contentType: "application/pdf",
-    filename: f.originalname || "catalog.pdf"
-  };
-};
-
 export const createProduct = async (req, res) => {
   console.log("Create Product Triggered...");
   console.log("Body Items:", Object.keys(req.body));
@@ -98,7 +64,6 @@ export const createProduct = async (req, res) => {
     const colorVideoPaths = colorVideoFiles.map(f => f.path);
     const colorThumbnailPaths = colorThumbnailFiles.map(f => f.path);
     const colorCatalogPaths = colorCatalogFiles.map(f => f.path);
-    const colorCatalogObjects = colorCatalogFiles.map(parsePdfFile);
     const colorImages360Paths = colorImages360Files.map(f => f.path);
     const variationColorImagePaths = variationColorImageFiles.map(f => f.path);
 
@@ -109,8 +74,8 @@ export const createProduct = async (req, res) => {
             const parsedOptions = JSON.parse(productData.colorOptions);
             console.log("BACKEND parsedOptions received:", parsedOptions);
             productData.colorOptions = parsedOptions.map(opt => {
-                const catObj = (opt.catalogIndex !== undefined && colorCatalogObjects[opt.catalogIndex]) ? colorCatalogObjects[opt.catalogIndex] : (opt.catalogData || null);
-                const catPath = (opt.catalogIndex !== undefined && colorCatalogPaths[opt.catalogIndex]) ? colorCatalogPaths[opt.catalogIndex] : (opt.catalog || "");
+                const rawCat = (opt.catalogIndex !== undefined && colorCatalogPaths[opt.catalogIndex]) ? colorCatalogPaths[opt.catalogIndex] : (opt.catalog || "");
+                const catPath = rawCat === "PDF Uploaded" ? "" : rawCat;
 
                 return {
                     color: opt.color,
@@ -122,7 +87,6 @@ export const createProduct = async (req, res) => {
                     productName: opt.productName || "",
                     collectionName: opt.collectionName || "",
                     catalog: catPath,
-                    catalogData: catObj || undefined,
                     price: Number(opt.price),
                     pricePerSqft: Number(opt.pricePerSqft) || 0,
                     sqftPerBox: Number(opt.sqftPerBox) || 0,
@@ -144,10 +108,9 @@ export const createProduct = async (req, res) => {
                 };
             });
 
-            const firstCatalogOpt = productData.colorOptions.find(o => (o.catalogData && o.catalogData.data) || o.catalog);
+            const firstCatalogOpt = productData.colorOptions.find(o => o.catalog && o.catalog !== "PDF Uploaded");
             if (firstCatalogOpt) {
-                if (firstCatalogOpt.catalog) productData.catalog = firstCatalogOpt.catalog;
-                if (firstCatalogOpt.catalogData) productData.catalogData = firstCatalogOpt.catalogData;
+                productData.catalog = firstCatalogOpt.catalog;
             }
 
             console.log("Color options mapped:", productData.colorOptions.map(o => ({ color: o.color, shapes: o.shapes, imgCount: o.images.length, img360Count: o.images360.length })));
@@ -678,9 +641,8 @@ export const updateProduct = async (req, res) => {
       try {
         const colorOptionsEdit = JSON.parse(productData.colorOptionsEdit);
         const colorImagePaths = colorImageFiles.map(f => f.path);
-        const colorCatalogObjects = colorCatalogFiles.map(parsePdfFile);
 
-        const dbProduct = await Product.findById(id).lean();
+        const dbProduct = await Product.findById(id).select("-catalogData.data -colorOptions.catalogData.data").lean();
         const dbOptions = dbProduct?.colorOptions || [];
         
         productData.colorOptions = colorOptionsEdit.map((opt, optIdx) => {
@@ -696,29 +658,18 @@ export const updateProduct = async (req, res) => {
 
           let isDeletedCatalog = opt.deleteCatalog === true || (!opt.catalog && !opt.catalogName && !opt.catalogData && opt.catalogIndex === undefined && opt.newCatalogIndex === undefined);
 
-          let finalCatObj = undefined;
           let finalCatPath = "";
 
           const catIdx = opt.catalogIndex !== undefined ? opt.catalogIndex : opt.newCatalogIndex;
           if (catIdx !== undefined && catIdx !== null) {
-            if (colorCatalogObjects[catIdx]) {
-              finalCatObj = colorCatalogObjects[catIdx];
-            }
             if (typeof colorCatalogPaths !== 'undefined' && colorCatalogPaths[catIdx]) {
               finalCatPath = colorCatalogPaths[catIdx];
             } else if (colorCatalogFiles[catIdx]) {
               finalCatPath = colorCatalogFiles[catIdx].path || "";
             }
           } else if (!isDeletedCatalog) {
-            finalCatObj = opt.catalogData || dbOpt?.catalogData || dbProduct?.catalogData || undefined;
             let rawCatPath = opt.existingCatalog || opt.catalog || "";
             finalCatPath = (rawCatPath && rawCatPath !== "PDF Uploaded") ? rawCatPath : (dbOpt?.catalog || dbProduct?.catalog || "");
-
-            if (dbOpt?.catalogData?.data && finalCatObj && !finalCatObj.data) {
-              finalCatObj.data = dbOpt.catalogData.data;
-            } else if (dbProduct?.catalogData?.data && finalCatObj && !finalCatObj.data) {
-              finalCatObj.data = dbProduct.catalogData.data;
-            }
           }
 
           return {
@@ -731,7 +682,6 @@ export const updateProduct = async (req, res) => {
             productName: opt.productName || "",
             collectionName: opt.collectionName || "",
             catalog: finalCatPath,
-            catalogData: finalCatObj,
             price: Number(opt.price),
             pricePerSqft: Number(opt.pricePerSqft) || 0,
             sqftPerBox: Number(opt.sqftPerBox) || 0,
@@ -752,13 +702,11 @@ export const updateProduct = async (req, res) => {
           };
         });
 
-        const firstCatOpt = productData.colorOptions.find(o => o.catalogData?.data || (o.catalog && o.catalog !== "PDF Uploaded"));
+        const firstCatOpt = productData.colorOptions.find(o => o.catalog && o.catalog !== "PDF Uploaded");
         if (firstCatOpt) {
           productData.catalog = firstCatOpt.catalog;
-          productData.catalogData = firstCatOpt.catalogData;
         } else {
           productData.catalog = "";
-          productData.catalogData = undefined;
         }
 
       } catch (e) {
