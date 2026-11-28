@@ -3,9 +3,18 @@ import Attribute from "../models/Attribute.js";
 
 const router = express.Router();
 
+let cachedAttributes = null;
+let lastCacheTime = 0;
+const CACHE_TTL_MS = 60 * 1000; // Cache for 60 seconds to avoid hitting DB on every page click
+
 // Get all attributes
 router.get("/", async (req, res) => {
   try {
+    const now = Date.now();
+    if (cachedAttributes && now - lastCacheTime < CACHE_TTL_MS) {
+      return res.json(cachedAttributes);
+    }
+
     const attributesList = [
       { name: "colors", values: [] },
       { name: "shapes", values: [] },
@@ -24,26 +33,24 @@ router.get("/", async (req, res) => {
       { name: "bespokeCollections", values: [] }
     ];
 
+    // Single query to fetch all existing attribute documents at once
+    const allDocs = await Attribute.find({}).lean();
+    const docMap = new Map();
+    allDocs.forEach(d => docMap.set(d.name, d));
+
     const result = {};
     for (const attr of attributesList) {
-      let doc = await Attribute.findOne({ name: attr.name });
+      let doc = docMap.get(attr.name);
       if (!doc) {
-        doc = await Attribute.create(attr);
-      } else if (attr.name !== "supercollections" && attr.name !== "applications") {
-        // Repair/Merge logic: ensure all default values exist in database document
-        let modified = false;
-        attr.values.forEach(val => {
-          if (!doc.values.includes(val)) {
-            doc.values.push(val);
-            modified = true;
-          }
-        });
-        if (modified) {
-          await doc.save();
-        }
+        const created = await Attribute.create(attr);
+        result[attr.name] = created.values || [];
+      } else {
+        result[attr.name] = doc.values || [];
       }
-      result[attr.name] = doc.values;
     }
+
+    cachedAttributes = result;
+    lastCacheTime = now;
 
     return res.json(result);
   } catch (err) {
@@ -146,6 +153,7 @@ router.post("/:name/add", async (req, res) => {
       }
     }
 
+    cachedAttributes = null; // Invalidate cache so changes reflect immediately
     return res.json({ name, values: attr.values });
   } catch (err) {
     console.error(`Error adding attribute value for ${req.params.name}:`, err);
@@ -187,6 +195,7 @@ router.post("/:name/delete", async (req, res) => {
       { new: true }
     );
 
+    cachedAttributes = null; // Invalidate cache so changes reflect immediately
     return res.json({ name, values: attr ? attr.values : [] });
   } catch (err) {
     console.error(`Error deleting attribute value for ${req.params.name}:`, err);
@@ -207,6 +216,7 @@ router.post("/:name/set", async (req, res) => {
       { values },
       { upsert: true, new: true }
     );
+    cachedAttributes = null; // Invalidate cache
     return res.json({ name, values: attr.values });
   } catch (err) {
     console.error(`Error setting attribute values for ${req.params.name}:`, err);

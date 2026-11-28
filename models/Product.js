@@ -77,4 +77,16 @@ const productSchema = new mongoose.Schema({
   }
 });
 
+// ✅ Indexes for high-speed filter queries and lower MongoDB CPU load
+productSchema.index({ name: 1 });
+productSchema.index({ series: 1 });
+productSchema.index({ category: 1 });
+productSchema.index({ effects: 1 });
+productSchema.index({ formats: 1 });
+productSchema.index({ colors: 1 });
+productSchema.index({ shapes: 1 });
+productSchema.index({ finishes: 1 });
+productSchema.index({ sizes: 1 });
+productSchema.index({ createdAt: -1 });
+
 export default mongoose.model("Product", productSchema);
