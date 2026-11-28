@@ -862,97 +862,63 @@ export const downloadCatalogDb = async (req, res) => {
       cleanId = cleanId.split("-")[0];
     }
 
-    const product = await Product.findById(cleanId).lean();
+    const product = await Product.findById(cleanId).select("name catalog colorOptions.catalog").lean();
     if (!product) {
       return res.status(404).json({ message: "Product not found" });
     }
 
-    let catData = null;
-    let fallbackUrl = (product.catalog && product.catalog !== "PDF Uploaded") ? product.catalog : "";
+    let targetCatalog = "";
 
+    // 1. Check option catalog first
     if (optIndex !== undefined && optIndex !== null && !isNaN(optIndex)) {
       const idx = parseInt(optIndex, 10);
       const option = product.colorOptions?.[idx];
-      if (option) {
-        if (option.catalogData && option.catalogData.data) {
-          catData = option.catalogData;
-        } else if (option.catalog && option.catalog !== "PDF Uploaded") {
-          fallbackUrl = option.catalog;
-        }
+      if (option && option.catalog && option.catalog !== "PDF Uploaded") {
+        targetCatalog = option.catalog;
       }
     }
 
-    if (!catData && product.catalogData && product.catalogData.data) {
-      catData = product.catalogData;
+    // 2. Fallback to product root catalog
+    if (!targetCatalog && product.catalog && product.catalog !== "PDF Uploaded") {
+      targetCatalog = product.catalog;
     }
 
-    if (!catData && (!fallbackUrl || fallbackUrl === "PDF Uploaded")) {
-      for (const opt of (product.colorOptions || [])) {
-        if (opt.catalogData && opt.catalogData.data) {
-          catData = opt.catalogData;
-          break;
-        }
-        if (opt.catalog && opt.catalog !== "PDF Uploaded") {
-          fallbackUrl = opt.catalog;
-          break;
-        }
+    // 3. Fallback to any option that has a catalog
+    if (!targetCatalog && Array.isArray(product.colorOptions)) {
+      const found = product.colorOptions.find(o => o.catalog && o.catalog !== "PDF Uploaded");
+      if (found) targetCatalog = found.catalog;
+    }
+
+    if (!targetCatalog || targetCatalog === "PDF Uploaded") {
+      return res.status(404).json({ message: "No catalog PDF found for this product" });
+    }
+
+    // If Cloudinary or remote URL, directly redirect (fastest and zero server memory load)
+    if (targetCatalog.startsWith("http://") || targetCatalog.startsWith("https://")) {
+      return res.redirect(targetCatalog);
+    }
+
+    // Local file fallback if any
+    const candidatePaths = [
+      targetCatalog,
+      path.resolve(process.cwd(), targetCatalog),
+      path.resolve(process.cwd(), "backend", targetCatalog),
+      path.join(__dirname, "..", targetCatalog),
+      path.join(__dirname, "..", "uploads", path.basename(targetCatalog))
+    ];
+
+    for (const p of candidatePaths) {
+      if (p && fs.existsSync(p) && fs.statSync(p).isFile() && fs.statSync(p).size > 0) {
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", `inline; filename="${path.basename(p)}"`);
+        return res.sendFile(path.resolve(p));
       }
     }
 
-    if (catData && catData.data && catData.data.trim() !== "") {
-      const fileBuffer = Buffer.from(catData.data, "base64");
-      const cleanTitle = (product.name || "Product").replace(/[^a-zA-Z0-9]/g, "_");
-      const filename = catData.filename || `${cleanTitle}_Catalog.pdf`;
+    const baseUrl = process.env.VITE_API_BASE_URL || 'http://localhost:5000';
+    const finalRedirect = `${baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl}/${targetCatalog.replace(/^\/+/, '')}`;
+    return res.redirect(finalRedirect);
 
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
-      return res.send(fileBuffer);
-    }
-
-    if (fallbackUrl && fallbackUrl !== "PDF Uploaded") {
-      const candidatePaths = [
-        fallbackUrl,
-        path.resolve(process.cwd(), fallbackUrl),
-        path.resolve(process.cwd(), "backend", fallbackUrl),
-        path.join(__dirname, "..", fallbackUrl),
-        path.join(__dirname, "..", "uploads", path.basename(fallbackUrl))
-      ];
-      for (const p of candidatePaths) {
-        if (p && fs.existsSync(p) && fs.statSync(p).isFile() && fs.statSync(p).size > 0) {
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", `inline; filename="${path.basename(p)}"`);
-          return res.sendFile(path.resolve(p));
-        }
-      }
-
-      // If specified fallbackUrl was 0-bytes or missing, check if any non-empty catalog PDF exists in uploads/
-      try {
-        const uploadsDir = path.resolve(process.cwd(), "uploads");
-        if (fs.existsSync(uploadsDir)) {
-          const files = fs.readdirSync(uploadsDir);
-          const pdfFiles = files.filter(f => f.toLowerCase().endsWith(".pdf") && f.startsWith("catalog-"));
-          for (const pdfFile of pdfFiles) {
-            const fullP = path.join(uploadsDir, pdfFile);
-            const stat = fs.statSync(fullP);
-            if (stat.isFile() && stat.size > 0) {
-              res.setHeader("Content-Type", "application/pdf");
-              res.setHeader("Content-Disposition", `inline; filename="${pdfFile}"`);
-              return res.sendFile(fullP);
-            }
-          }
-        }
-      } catch (e) {
-        console.error("Error searching fallback uploads dir:", e);
-      }
-
-      if (!fallbackUrl.startsWith("http")) {
-        const baseUrl = process.env.VITE_API_BASE_URL || 'http://localhost:5000';
-        fallbackUrl = `${baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl}/${fallbackUrl.replace(/^\/+/, '')}`;
-      }
-      return res.redirect(fallbackUrl);
-    }
-
-    return res.status(404).json({ message: "No catalog PDF found for this product" });
   } catch (error) {
     console.error("Download Catalog DB Error:", error);
     if (!res.headersSent) res.status(500).json({ message: error.message });
