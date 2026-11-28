@@ -1,9 +1,19 @@
 import Slide from "../models/Slide.js";
 
+let cachedSlides = null;
+let lastSlidesFetch = 0;
+const SLIDES_CACHE_TTL = 2 * 60 * 1000; // 2 minutes in-memory cache
+
 // Fetch all slides
 export const getSlides = async (req, res) => {
   try {
+    const now = Date.now();
+    if (cachedSlides && now - lastSlidesFetch < SLIDES_CACHE_TTL) {
+      return res.status(200).json(cachedSlides);
+    }
     const slides = await Slide.find().sort({ order: 1, createdAt: -1 }).lean();
+    cachedSlides = slides;
+    lastSlidesFetch = now;
     res.status(200).json(slides);
   } catch (error) {
     res.status(500).json({ message: "Failed to fetch slides: " + error.message });
@@ -29,6 +39,7 @@ export const createSlide = async (req, res) => {
     });
 
     await newSlide.save();
+    cachedSlides = null; // Clear cache
     res.status(201).json(newSlide);
   } catch (error) {
     res.status(500).json({ message: "Failed to create slide: " + error.message });
@@ -45,6 +56,7 @@ export const deleteSlide = async (req, res) => {
       return res.status(404).json({ message: "Slide not found" });
     }
 
+    cachedSlides = null; // Clear cache
     res.status(200).json({ message: "Slide deleted successfully" });
   } catch (error) {
     res.status(500).json({ message: "Failed to delete slide: " + error.message });
@@ -72,6 +84,7 @@ export const updateSlide = async (req, res) => {
     if (order !== undefined) slide.order = Number(order);
 
     await slide.save();
+    cachedSlides = null; // Clear cache
     res.status(200).json(slide);
   } catch (error) {
     res.status(500).json({ message: "Failed to update slide: " + error.message });

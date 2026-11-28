@@ -2,6 +2,7 @@ import express from "express";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 import cors from "cors";
+import compression from "compression";
 import multer from "multer";
 import dns from "node:dns"; // Import DNS module
 import productRoutes from "./routes/productRoutes.js";
@@ -45,6 +46,7 @@ app.use(cors({
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"]
 }));
+app.use(compression());
 app.use(express.json());
 
 import path from "path";
